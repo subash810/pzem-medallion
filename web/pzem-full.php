@@ -1094,7 +1094,7 @@ $compare_js = json_encode(count($METERS) > 1 ? array_slice(array_keys($METERS), 
     <div>
       <h1>PZEM Energy Monitor</h1>
       <div class="sub">PZEM-004T v3 · every reading, all values (bronze) · last 3 days on the Pi, older days
-        in Google Drive (pzem/csvFile/bronze, pzem/parquet/bronze) · <a href="pzemWithGraph.php">without repeats</a></div>
+        in Google Drive (pzem/csvFile/bronze, pzem/parquet/bronze)</div>
     </div>
     <div class="spacer"></div>
     <span class="badge live" id="status"><span class="dot"></span><span id="statusText">Live</span></span>

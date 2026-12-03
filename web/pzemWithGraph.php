@@ -1091,8 +1091,7 @@ $compare_js = json_encode(count($METERS) > 1 ? array_slice(array_keys($METERS), 
   <header>
     <div>
       <h1>PZEM Energy Monitor</h1>
-      <div class="sub">PZEM-004T v3 · readings without repeats (silver) ·
-        <a href="pzem-full.php">every reading, all values (last 3 days)</a></div>
+      <div class="sub">PZEM-004T v3 · readings without repeats (silver)</div>
     </div>
     <div class="spacer"></div>
     <span class="badge live" id="status"><span class="dot"></span><span id="statusText">Live</span></span>

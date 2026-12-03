@@ -130,8 +130,7 @@ p.rep("; Password of the Shut down / Restart / Start buttons on pzemWithGraph.ph
 p.rep("<title>PZEM Energy Monitor (no repeats)</title>\n", "<title>PZEM Energy Monitor</title>\n")
 p.rep("""      <div class="sub">PZEM-004T v3 · readings without repeats (readings) ·
         <a href="pzemWithGraph.php">all readings</a></div>""",
-      """      <div class="sub">PZEM-004T v3 · readings without repeats (silver) ·
-        <a href="pzem-full.php">every reading, all values (last 3 days)</a></div>""")
+      """      <div class="sub">PZEM-004T v3 · readings without repeats (silver)</div>""")
 p.rep("'No rows in readings yet, showing sample values'", "'No rows in silver yet, showing sample values'")
 p.rep("'No new row for ' + age + ' s, is pzem-read-nonduplicate running?'",
       "'No new row for ' + age + ' s, is pzem-collector running?'")
@@ -179,7 +178,7 @@ p.rep("""        fail('Invalid request', 'unknown action', 400);
 p.rep("; Password of the Shut down / Restart / Start buttons on pzemWithGraph.php.\\n", PASSWD_NOTE)
 p.rep("""      <div class="sub">PZEM-004T v3 · readings from MariaDB</div>""",
       """      <div class="sub">PZEM-004T v3 · every reading, all values (bronze) · last 3 days on the Pi, older days
-        in Google Drive (pzem/csvFile/bronze, pzem/parquet/bronze) · <a href="@@SILVER@@">without repeats</a></div>""")
+        in Google Drive (pzem/csvFile/bronze, pzem/parquet/bronze)</div>""")
 p.rep("<title>PZEM Energy Monitor</title>\n", "<title>PZEM Energy Monitor (every reading)</title>\n")
 p.rep("""          <button type="button" class="btn" id="svcPause" disabled>Stop reading</button>
           <button type="button" class="btn" id="svcStop" disabled>Shut down</button>
