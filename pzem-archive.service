@@ -1,0 +1,27 @@
+# /etc/systemd/system/pzem-archive.service
+# One run of pzem_archive.py: makes partitions ahead, uploads finished bronze days and silver months to Google
+# Drive (.csv.gz + .parquet + .json), checks them, then drops bronze days older than keep_days from the SD card.
+# Started by pzem-archive.timer (nightly); by hand: sudo systemctl start pzem-archive && journalctl -u pzem-archive
+# Needs: /home/pi5/medallion/venv (pyarrow), /home/pi5/medallion/rclone, /etc/pzem_medallion/archive.ini
+#        (setup_db.py prod), and the Google Drive login in /home/pi5/.config/rclone/rclone.conf.
+#
+# Install:  sudo install -m 644 pzem-archive.service pzem-archive.timer /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now pzem-archive.timer
+[Unit]
+Description=PZEM medallion archiver (bronze days, silver months to Google Drive)
+After=network-online.target mariadb.service time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=pi5
+Group=pi5
+WorkingDirectory=/home/pi5/medallion
+ExecStart=/home/pi5/medallion/venv/bin/python -u /home/pi5/medallion/pzem_archive.py --config /etc/pzem_medallion/archive.ini
+StateDirectory=pzem
+# a big day can take a few minutes; let the meters' collector and the web page go first
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+StandardOutput=journal
+StandardError=journal

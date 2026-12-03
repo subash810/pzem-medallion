@@ -1,0 +1,19 @@
+# secrets and machine-specific files: made on the Pi by setup_db.py / rclone config, never committed
+*.ini
+rclone.conf
+test/
+# downloaded tools
+venv/
+rclone
+dl/
+# data: backups, exports, generated silver files
+*.sql.gz
+*.csv.gz
+*.parquet
+*.sql
+!schema_medallion.sql
+*_report.txt
+work/
+fake_drive/
+__pycache__/
+*.pyc

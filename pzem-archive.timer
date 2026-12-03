@@ -1,0 +1,13 @@
+# /etc/systemd/system/pzem-archive.timer
+# Runs pzem-archive.service every night at 00:20, and 15 min after boot (a missed night is made up then).
+# See when:  systemctl list-timers pzem-archive
+[Unit]
+Description=Nightly PZEM medallion archive
+
+[Timer]
+OnCalendar=*-*-* 00:20:00
+OnBootSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
