@@ -1,0 +1,301 @@
+PZEM MEDALLION - BUILD IT ON A NEW RASPBERRY PI
+================================================
+
+What you get at the end: 3 PZEM-004T meters read every 0.3 s, every reading in BRONZE (3 days on the SD
+card), changed readings + 60 s heartbeat in SILVER (kept), a nightly upload to Google Drive at 00:20, and
+the two web pages:
+    http://<pi-ip>/pzemWithGraph.php   (silver)
+    http://<pi-ip>/pzem-full.php       (bronze, last 3 days)
+
+Code: https://github.com/subash810/pzem-medallion  (public, branch main)
+
+Where each command runs is marked:
+    (PC)   = PowerShell on the Windows PC
+    (Pi)   = SSH window on the Pi, as user pi5
+    sudo   = you type it yourself (it asks for the Pi password)
+
+
+------------------------------------------------------------------------------------------------
+0. WHAT YOU NEED
+------------------------------------------------------------------------------------------------
+Hardware
+  - Raspberry Pi 5 (the UART overlays below are Pi 5 only), official 27 W USB-C power supply
+  - microSD card, 32 GB or more (bronze uses ~160 MB a day x 3 days, silver ~0.5 GB a month)
+  - 3 x PZEM-004T v3.0 with their TTL boards, each at the default address 0x01, 9600 baud
+  - network (Ethernet or Wi-Fi) with internet: apt, pip, rclone download, Google Drive, NTP
+
+Software installed below (versions on the current Pi, 3 Dec 2026)
+  - Raspberry Pi OS (64-bit), Debian 13 "trixie", kernel 6.18
+  - MariaDB 11.8            mariadb-server
+  - Apache 2.4 + PHP 8.4    apache2, php, libapache2-mod-php, php-mysql (mysqli)
+  - Python 3.13             python3, python3-pymysql, python3-serial, python3-venv, python3-pip
+  - pyarrow 26 (+ numpy)    in a venv, for the Parquet files of the nightly archive
+  - rclone 1.76             single binary in the project folder, for Google Drive
+  - git, curl, unzip
+
+Important: the Pi user must be named  pi5.  The services, setup_db.py and the archive config use
+user pi5 and the folder /home/pi5/medallion. (Another name means editing pzem-collector.service,
+pzem-archive.service and OWNER in setup_db.py.)
+
+
+------------------------------------------------------------------------------------------------
+1. WIRING (Pi powered off)
+------------------------------------------------------------------------------------------------
+TX and RX cross over: Pi TX -> meter RX, Pi RX <- meter TX. All meters share the Pi's 5 V and GND.
+
+  Meter  Device         Pi TX              Pi RX               PZEM 5V / GND
+  1      /dev/ttyAMA0   GPIO14 (pin 8)     GPIO15 (pin 10)     pin 2 or 4 / pin 6
+  2      /dev/ttyAMA2   GPIO4  (pin 7)     GPIO5  (pin 29)     pin 2 or 4 / pin 9
+  3      /dev/ttyAMA3   GPIO8  (pin 24)    GPIO9  (pin 21)     pin 2 or 4 / pin 14 or 20
+
+(checked on the current Pi with: pinctrl get 4,5,8,9,14,15)
+
+
+------------------------------------------------------------------------------------------------
+2. OPERATING SYSTEM
+------------------------------------------------------------------------------------------------
+(PC) Raspberry Pi Imager -> Raspberry Pi 5 -> Raspberry Pi OS (64-bit) -> Edit settings:
+     hostname (e.g. peace-fair), user name  pi5  + a password, Wi-Fi if needed, time zone Asia/Kolkata,
+     Services tab: enable SSH. Write the card, boot the Pi, find its IP in the router (or: hostname -I).
+
+(PC) ssh pi5@<pi-ip>
+
+(Pi) sudo apt update && sudo apt full-upgrade -y
+(Pi) sudo timedatectl set-timezone Asia/Kolkata
+(Pi) timedatectl
+     -> "Time zone: Asia/Kolkata", "System clock synchronized: yes", "NTP service: active"
+     Readings are saved in local Pi time; a wrong zone shifts every reading. The Pi has no clock
+     battery, so the collector waits for NTP after a boot (systemd-timesyncd, on by default).
+
+
+------------------------------------------------------------------------------------------------
+3. SERIAL PORTS (3 UARTs, no login console on them)
+------------------------------------------------------------------------------------------------
+(Pi) sudo raspi-config
+     Interface Options -> Serial Port
+       "login shell to be accessible over serial?"   -> No
+       "serial port hardware to be enabled?"         -> Yes
+     Finish (do not reboot yet).
+
+(Pi) sudo nano /boot/firmware/config.txt
+     add at the end, under [all]:
+
+         dtparam=uart0=on
+         dtoverlay=uart2-pi5
+         dtoverlay=uart3-pi5
+
+(Pi) sudo usermod -aG dialout pi5        (normally already in it)
+(Pi) sudo reboot
+
+Check after the reboot:
+(Pi) ls -l /dev/ttyAMA0 /dev/ttyAMA2 /dev/ttyAMA3     -> all three exist, group dialout
+(Pi) systemctl is-enabled serial-getty@ttyAMA0         -> disabled (or "not-found")
+(Pi) id                                                -> dialout among the groups
+(/dev/serial0 -> ttyAMA10 is the Pi 5 debug port; console=serial0 in cmdline.txt does not touch the meters.)
+
+
+------------------------------------------------------------------------------------------------
+4. PACKAGES
+------------------------------------------------------------------------------------------------
+(Pi) sudo apt install -y mariadb-server apache2 php libapache2-mod-php php-mysql \
+         python3 python3-pymysql python3-serial python3-venv python3-pip git curl unzip
+
+Check:
+(Pi) systemctl is-active mariadb apache2              -> active active
+(Pi) php -m | grep -E '^(mysqli|zlib)$'               -> mysqli, zlib
+(Pi) python3 -c "import pymysql, serial; print('ok')"  -> ok
+
+MariaDB needs no change: it listens on 127.0.0.1 only (bind-address default) and root logs in over the
+unix socket with sudo, which is what setup_db.py uses. Apache needs no change: the default site,
+DocumentRoot /var/www/html.
+
+
+------------------------------------------------------------------------------------------------
+5. PROJECT FILES
+------------------------------------------------------------------------------------------------
+(Pi) git clone https://github.com/subash810/pzem-medallion.git /home/pi5/medallion
+(Pi) cd /home/pi5/medallion
+
+Python environment for the archiver (pyarrow); it also sees the apt pymysql:
+(Pi) python3 -m venv --system-site-packages venv
+(Pi) venv/bin/pip install pyarrow
+(Pi) venv/bin/python -c "import pyarrow, pymysql; print(pyarrow.__version__)"
+
+
+------------------------------------------------------------------------------------------------
+6. RCLONE + GOOGLE DRIVE
+------------------------------------------------------------------------------------------------
+Download (check the checksum before using it):
+(Pi) cd /home/pi5/medallion
+(Pi) V=v1.76.0      # or the newest from https://rclone.org/downloads/
+(Pi) curl -fLO https://downloads.rclone.org/$V/rclone-$V-linux-arm64.zip
+(Pi) curl -fLO https://downloads.rclone.org/$V/SHA256SUMS
+(Pi) grep "rclone-$V-linux-arm64.zip" SHA256SUMS | sha256sum -c -        -> OK
+(Pi) unzip -j rclone-$V-linux-arm64.zip "rclone-$V-linux-arm64/rclone" -d .
+(Pi) chmod 755 rclone && rm rclone-$V-linux-arm64.zip SHA256SUMS
+(Pi) ./rclone version
+
+Google Drive login - choose A or B.
+
+  A) Moving from the old Pi (easiest, same Drive access): copy its login file.
+     (Pi, new) mkdir -p ~/.config/rclone && chmod 700 ~/.config/rclone
+     (Pi, new) scp pi5@<old-pi-ip>:.config/rclone/rclone.conf ~/.config/rclone/rclone.conf
+     (Pi, new) chmod 600 ~/.config/rclone/rclone.conf
+
+  B) New sign-in. rclone opens a sign-in page on port 53682 of the Pi; a tunnel brings it to the PC:
+     (PC) ssh -L localhost:53682:localhost:53682 pi5@<pi-ip>
+     (Pi, in that window) cd /home/pi5/medallion && ./rclone config
+          n (new remote)  name: gdrive   storage: drive
+          client_id / client_secret: Enter (empty = rclone's shared ID; see NOTES at the end)
+          scope: drive.file   (rclone sees only the files it made)
+          service_account_file: Enter    advanced config: n
+          "Use web browser to automatically authenticate?": y
+          -> open the http://127.0.0.1:53682/auth?... link it prints in the PC's browser, sign in, Allow
+          shared drive: n   -> y (keep)   -> q (quit)
+     Your Google password is typed only into Google's page; the token is saved on the Pi in
+     /home/pi5/.config/rclone/rclone.conf (keep it private, mode 600).
+
+Check:
+(Pi) ./rclone lsd gdrive:          -> lists without an error (shows pzem if moved from the old Pi)
+
+
+------------------------------------------------------------------------------------------------
+7. DATABASES, LOGINS, CONFIG FILES
+------------------------------------------------------------------------------------------------
+(Pi) cd /home/pi5/medallion
+(Pi) sudo python3 setup_db.py prod
+
+It makes (from schema_medallion.sql):
+  databases  pzem_bronze (readings, daily partitions) and pzem_silver (readings, monthly partitions,
+             archive_log)
+  logins     pzem_collector (INSERT), pzem_archive (read, partitions, archive_log), pzem_web (SELECT),
+             random passwords, localhost only
+  configs    /etc/pzem_medallion/collector.ini   pi5:pi5 600
+             /etc/pzem_medallion/archive.ini     pi5:pi5 600
+             /etc/pzem_medallion/web.ini         root:www-data 640
+Running it again keeps the existing passwords.
+
+These are all the settings ("env") the system has. archive.ini [archive] holds:
+    remote = gdrive:pzem                          Drive folder
+    rclone = /home/pi5/medallion/rclone
+    rclone_config = /home/pi5/.config/rclone/rclone.conf
+    work_dir = /var/lib/pzem/archive_work
+    keep_days = 3                                 bronze days on the SD card
+    bronze_ahead_days = 3, silver_ahead_months = 2  partitions made in advance
+The collector service sets one environment variable: PZEM_COLLECTOR_INI=/etc/pzem_medallion/collector.ini.
+The poll interval and the meter ports are on its ExecStart line: 0.3 1=/dev/ttyAMA0 2=/dev/ttyAMA2 3=/dev/ttyAMA3.
+
+
+------------------------------------------------------------------------------------------------
+8. (ONLY WHEN MOVING FROM THE OLD PI) BRING THE DATA ACROSS
+------------------------------------------------------------------------------------------------
+Skip this on a fresh start. Do it after step 7 and before step 9 (the collector must not run yet).
+Only one Pi may read the meters and upload to Drive, so the old one is stopped for good first.
+
+(old Pi) sudo systemctl disable --now pzem-collector pzem-archive.timer
+(old Pi) sudo mariadb-dump --single-transaction --databases pzem_bronze pzem_silver | gzip > ~/pzem_move.sql.gz
+         (whole tables with their partitions, ids and archive_log; the logins are not in it)
+
+(new Pi) scp pi5@<old-pi-ip>:pzem_move.sql.gz ~/
+(new Pi) zcat ~/pzem_move.sql.gz | sudo mariadb
+(new Pi) sudo mariadb -e "SELECT COUNT(*), MIN(recorded_at), MAX(recorded_at) FROM pzem_silver.readings"
+         -> the same as on the old Pi
+
+The logins made by setup_db.py on the new Pi keep working: their rights are stored by table name.
+Then move the meter wires to the new Pi and go on with step 9.
+
+Alternative without the old Pi: everything older than the last archive is on Google Drive
+(pzem/csvFile/... .csv.gz, pzem/parquet/... .parquet). Silver history made on the PC goes in with
+    sudo python3 load_silver_history.py FILE.sql.gz ...
+(files in the format of history/make_silver.py; see README.md, "History").
+
+
+------------------------------------------------------------------------------------------------
+9. SERVICES
+------------------------------------------------------------------------------------------------
+(Pi) cd /home/pi5/medallion
+(Pi) sudo install -m 644 pzem-collector.service pzem-archive.service pzem-archive.timer /etc/systemd/system/
+(Pi) sudo systemctl daemon-reload
+(Pi) sudo systemctl start pzem-archive                       # first run: makes the partitions ahead
+(Pi) sudo systemctl enable --now pzem-collector pzem-archive.timer
+
+  pzem-collector          reads the 3 meters, writes bronze + silver once a minute; Restart=always;
+                          state and spool files in /var/lib/pzem (made by systemd, StateDirectory=pzem)
+  pzem-archive.timer      runs pzem-archive daily at 00:20, 15 min after a boot, and catches up a
+                          missed run (Persistent=true)
+  pzem-archive            uploads each finished bronze day / silver month to Drive, checks the MD5,
+                          then drops bronze days older than 3 days
+
+
+------------------------------------------------------------------------------------------------
+10. WEB PAGES
+------------------------------------------------------------------------------------------------
+(Pi) cd /home/pi5/medallion
+(Pi) sudo install -o root -g root -m 644 web/pzemWithGraph.php web/pzem-full.php /var/www/html/
+
+Open  http://<pi-ip>/pzemWithGraph.php  and  http://<pi-ip>/pzem-full.php
+The pages read /etc/pzem_medallion/web.ini (login pzem_web, read only). The services bar only shows
+whether mariadb and pzem-collector run; start / stop is done over SSH.
+
+
+------------------------------------------------------------------------------------------------
+11. CHECK THAT IT WORKS
+------------------------------------------------------------------------------------------------
+(Pi) systemctl is-active mariadb apache2 pzem-collector      -> active x3
+(Pi) journalctl -u pzem-collector -n 5 --no-pager           -> one line a minute like
+         "INFO: last 60 s: saved 600 to bronze, 144 of them to silver | meter 1: 200 readings ...
+          0 bad replies, 212.0 V ... | meter 2: ... | meter 3: ..."
+         (about 200 readings a minute per meter, 0 bad replies)
+(Pi) sudo mariadb -e "SELECT meter, COUNT(*), MAX(recorded_at) FROM pzem_bronze.readings GROUP BY meter;
+                      SELECT meter, COUNT(*), MAX(recorded_at) FROM pzem_silver.readings GROUP BY meter"
+                                                             -> 3 meters, newest a minute old or less
+(Pi) systemctl list-timers pzem-archive.timer               -> next run 00:20
+(Pi) /home/pi5/medallion/venv/bin/python /home/pi5/medallion/pzem_archive.py \
+         --config /etc/pzem_medallion/archive.ini --status   -> partitions and what was uploaded
+Next morning:
+(Pi) journalctl -u pzem-archive --since yesterday --no-pager
+(Pi) /home/pi5/medallion/rclone lsf -R gdrive:pzem | tail
+
+If a meter is missing: wiring (TX/RX crossed?), config.txt lines of step 3, dialout group, and that no
+other program uses the port (sudo fuser /dev/ttyAMA0).
+
+
+------------------------------------------------------------------------------------------------
+12. OPTIONAL: RUN THE TESTS
+------------------------------------------------------------------------------------------------
+Uses separate pzem_test_* databases and pzem_t_* logins; the real data is not touched.
+(Pi) cd /home/pi5/medallion
+(Pi) sudo python3 setup_db.py test
+(Pi) python3 test_collector.py           # fake meters: repeats, heartbeat, corrupted replies, DB down
+(Pi) venv/bin/python test_archive.py     # archive to a local fake drive
+(Pi) venv/bin/python test_drive.py       # the same to gdrive:pzem_test, downloaded back and compared
+(Pi) sudo python3 teardown_test.py       # removes test databases, logins and ./test
+Afterwards delete gdrive:pzem_test if you like:  ./rclone purge gdrive:pzem_test
+
+
+------------------------------------------------------------------------------------------------
+FILES AND FOLDERS ON A FINISHED PI
+------------------------------------------------------------------------------------------------
+/home/pi5/medallion/                    the git clone, venv/, rclone
+/home/pi5/.config/rclone/rclone.conf    Google Drive login (secret, 600)
+/etc/pzem_medallion/*.ini               database logins (secret)
+/etc/systemd/system/pzem-collector.service, pzem-archive.service, pzem-archive.timer
+/var/www/html/pzemWithGraph.php, pzem-full.php
+/var/lib/pzem/                          collector state, spool_medallion/ (if MariaDB was down),
+                                        archive_work/ (temporary files of the nightly upload)
+/boot/firmware/config.txt               the 3 UART lines
+MariaDB databases pzem_bronze, pzem_silver
+
+
+------------------------------------------------------------------------------------------------
+NOTES
+------------------------------------------------------------------------------------------------
+- Secrets are never in git: *.ini and rclone.conf are ignored. A new Pi gets new random database
+  passwords from setup_db.py; only the Drive login is copied or signed in again.
+- Google Drive uses rclone's shared client_id. It is slow at times (Google limits it) and Google is
+  retiring it during 2026. Before it stops: make your own client ID in Google Cloud Console
+  (Drive API, OAuth client "Desktop app") and enter it in  ./rclone config  -> e (edit) gdrive.
+- Not needed on the new Pi (they belong to the old pzem-read system): /usr/local/sbin/pzem-power,
+  pzem-passwd, pzem-power.path / .service, /etc/tmpfiles.d/pzem-ctl.conf, /etc/pzem_power.ini.
+- Updating the code later:  cd /home/pi5/medallion && git pull, then
+  sudo systemctl restart pzem-collector  (and reinstall the pages / services if those files changed).
